@@ -1,0 +1,4 @@
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { margin: 0; padding: 0; height: 100%; }
+body { font-family: 'Roboto', 'Helvetica Neue', Arial, sans-serif; background: #F7F8FA; }
+img { display: block; max-width: 100%; }

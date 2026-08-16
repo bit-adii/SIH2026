@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+torch
+torchvision
+opencv-python-headless
+rasterio
+numpy
+scipy
+networkx
+Pillow
+reportlab
+python-multipart
