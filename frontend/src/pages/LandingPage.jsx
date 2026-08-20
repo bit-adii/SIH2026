@@ -106,7 +106,11 @@ export default function LandingPage({ onNext }) {
                       key={site.id}
                       hover
                       selected={selected === i}
-                      onClick={() => setSelected(selected === i ? null : i)}
+                      onClick={() => {
+                        const next = selected === i ? null : i;
+                        setSelected(next);
+                        dispatch({ type: 'SET_SELECTED_SITE', site: next !== null ? sites[next] : null });
+                      }}
                       sx={{ cursor: 'pointer', bgcolor: selected === i ? 'rgba(255,111,0,0.06)' : 'transparent' }}
                     >
                       <TableCell>

@@ -1,55 +1,64 @@
 /**
- * Viewer3DPage – Interactive Three.js terrain viewer with controls
+ * Viewer3DPage – Interactive 3D Terrain Viewer
+ * Features:
+ *   • Real DEM elevation geometry fetched from backend API (/dem-data)
+ *   • Accurate 3D position markers for top landing sites (mapped to real grid coords)
+ *   • Selected site highlight beacon from Landing Site page sync
+ *   • Camera View Presets (Perspective, Top-Down, Front, Side, Reset)
+ *   • Color modes: Elevation, Hazard, Grayscale
+ *   • Wireframe toggle & lighting controls
  */
-import React, { useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame } from '@react-three/fiber';
+import React, { useMemo, useRef, useState, useEffect } from 'react';
+import { Canvas } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   Box, Card, CardContent, Typography, FormControlLabel, Switch,
-  Divider, Button, Slider, Grid,
+  Divider, Button, Slider, Grid, Chip, CircularProgress, Tooltip,
 } from '@mui/material';
+import { Visibility, CenterFocusStrong, Terrain, LocationOn } from '@mui/icons-material';
 import { usePipeline } from '../context/PipelineContext';
+import API from '../api/client';
 
-// ── Procedural terrain mesh ─────────────────────────────
-function TerrainMesh({ colorMode, wireframe, terrainData }) {
+// ─────────────────────────────────────────────────────────────
+// Real DEM Terrain Mesh Component
+// ─────────────────────────────────────────────────────────────
+function RealTerrainMesh({ demData, colorMode, wireframe }) {
   const meshRef = useRef();
-  const W = 128, H = 128;
 
   const { geo, minH, maxH } = useMemo(() => {
-    const geo   = new THREE.PlaneGeometry(100, 100, W - 1, H - 1);
-    const pos   = geo.attributes.position;
+    const W = demData?.width || 128;
+    const H = demData?.height || 128;
+    const data = demData?.data;
+    const range = demData?.elevation_range_m || 200;
+
+    const geo = new THREE.PlaneGeometry(100, 100, W - 1, H - 1);
+    const pos = geo.attributes.position;
     let minH = Infinity, maxH = -Infinity;
 
-    // Base noise terrain
     for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i), y = pos.getY(i);
-      let z = Math.sin(x * 0.08) * Math.cos(y * 0.08) * 3.5
-            + Math.sin(x * 0.04 + y * 0.04) * 6
-            + Math.cos(x * 0.12) * 1.5;
-
-      // Add crater-like depressions
-      const d1 = Math.sqrt((x - 10) ** 2 + (y + 5) ** 2);
-      if (d1 < 18) z -= (18 - d1) * 0.45;
-
-      const d2 = Math.sqrt((x + 20) ** 2 + (y - 15) ** 2);
-      if (d2 < 10) z -= (10 - d2) * 0.6;
-
-      if (terrainData) {
-        // Scale to real max slope if available
-        z *= Math.min(terrainData.slope_max / 15, 3);
+      let z = 0;
+      if (data && i < data.length) {
+        // Scale normalized elevation to 3D vertical relief (max ~25 units)
+        z = data[i] * Math.min(range * 0.1, 25);
+      } else {
+        // Fallback procedural wave if no data
+        const x = pos.getX(i), y = pos.getY(i);
+        z = Math.sin(x * 0.08) * Math.cos(y * 0.08) * 4;
       }
 
       pos.setZ(i, z);
       if (z < minH) minH = z;
       if (z > maxH) maxH = z;
     }
+
     geo.computeVertexNormals();
     return { geo, minH, maxH };
-  }, [terrainData]);
+  }, [demData]);
 
+  // Vertex coloring based on selected color mode
   const colors = useMemo(() => {
-    const pos   = geo.attributes.position;
+    const pos = geo.attributes.position;
     const colArr = new Float32Array(pos.count * 3);
     const c = new THREE.Color();
 
@@ -58,16 +67,19 @@ function TerrainMesh({ colorMode, wireframe, terrainData }) {
       const t = (z - minH) / (maxH - minH + 1e-6);
 
       if (colorMode === 'hazard') {
-        if (t > 0.75)      c.setHex(0xC62828);
-        else if (t > 0.5)  c.setHex(0xE65100);
-        else if (t > 0.25) c.setHex(0xF57F17);
-        else               c.setHex(0x2E7D32);
+        if (t > 0.75)      c.setHex(0xC62828); // Very Dangerous
+        else if (t > 0.5)  c.setHex(0xE65100); // Danger
+        else if (t > 0.25) c.setHex(0xF57F17); // Moderate
+        else               c.setHex(0x2E7D32); // Safe
       } else if (colorMode === 'elevation') {
-        c.setHSL(0.6 - t * 0.5, 0.7, 0.35 + t * 0.3);
+        // Lunar elevation gradient: Deep teal/blue -> Green -> Yellow -> White
+        c.setHSL(0.6 - t * 0.55, 0.75, 0.35 + t * 0.35);
       } else {
-        const g = 0.25 + t * 0.5;
+        // Monochromatic grayscale terrain
+        const g = 0.2 + t * 0.6;
         c.setRGB(g, g, g);
       }
+
       colArr[i * 3]     = c.r;
       colArr[i * 3 + 1] = c.g;
       colArr[i * 3 + 2] = c.b;
@@ -83,41 +95,116 @@ function TerrainMesh({ colorMode, wireframe, terrainData }) {
 
   return (
     <mesh ref={meshRef} geometry={buffGeo} rotation={[-Math.PI / 2, 0, 0]} receiveShadow castShadow>
-      <meshStandardMaterial vertexColors wireframe={wireframe} side={THREE.DoubleSide} roughness={0.85} />
+      <meshStandardMaterial vertexColors wireframe={wireframe} side={THREE.DoubleSide} roughness={0.8} />
     </mesh>
   );
 }
 
-// ── Landing site markers ─────────────────────────────────
-function SiteMarkers({ sites, show }) {
+// ─────────────────────────────────────────────────────────────
+// Real Landing Site 3D Markers
+// ─────────────────────────────────────────────────────────────
+function SiteMarkers3D({ sites, show, selectedSite, demData }) {
   if (!show || !sites?.length) return null;
-  return sites.slice(0, 5).map((_, i) => {
-    const angle  = (i / 5) * Math.PI * 2;
-    const radius = 20 + i * 5;
+
+  const width = demData?.width || 128;
+  const height = demData?.height || 128;
+  const data = demData?.data;
+  const range = demData?.elevation_range_m || 200;
+  const maxRelief = Math.min(range * 0.1, 25);
+
+  return sites.slice(0, 5).map((site, i) => {
+    // Map grid coordinates (0-512) to 3D plane (-50 to +50)
+    // In Three.js plane: X is left/right (-50 to 50), Z is top/bottom (-50 to 50)
+    const normX = (site.x / 512);
+    const normY = (site.y / 512);
+    const posX = normX * 100 - 50;
+    const posZ = normY * 100 - 50;
+
+    // Estimate elevation Y offset at site position
+    let elevY = 3;
+    if (data) {
+      const gridX = Math.min(Math.floor(normX * width), width - 1);
+      const gridY = Math.min(Math.floor(normY * height), height - 1);
+      const idx = gridY * width + gridX;
+      if (idx >= 0 && idx < data.length) {
+        elevY = data[idx] * maxRelief + 2;
+      }
+    }
+
+    const isSelected = selectedSite && selectedSite.x === site.x && selectedSite.y === site.y;
+
     return (
-      <group key={i} position={[Math.cos(angle) * radius, 3, Math.sin(angle) * radius]}>
-        <mesh>
-          <cylinderGeometry args={[1.5, 1.5, 4, 16]} />
-          <meshStandardMaterial color={i === 0 ? '#00E676' : '#42A5F5'} />
+      <group key={site.id || i} position={[posX, elevY, posZ]}>
+        {/* Beacon cylinder */}
+        <mesh position={[0, isSelected ? 4 : 2, 0]}>
+          <cylinderGeometry args={[isSelected ? 1.8 : 1.2, isSelected ? 1.8 : 1.2, isSelected ? 8 : 4, 16]} />
+          <meshStandardMaterial
+            color={isSelected ? '#00E676' : i === 0 ? '#FFC107' : '#42A5F5'}
+            emissive={isSelected ? '#00E676' : i === 0 ? '#FF8F00' : '#1565C0'}
+            emissiveIntensity={0.6}
+          />
         </mesh>
+
+        {/* Selection ring marker */}
+        {isSelected && (
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.2, 0]}>
+            <ringGeometry args={[3, 4.5, 32]} />
+            <meshBasicMaterial color="#00E676" side={THREE.DoubleSide} transparent opacity={0.8} />
+          </mesh>
+        )}
       </group>
     );
   });
 }
 
+// ─────────────────────────────────────────────────────────────
+// Main Viewer3DPage Component
+// ─────────────────────────────────────────────────────────────
 export default function Viewer3DPage() {
   const { state } = usePipeline();
-  const orbitRef  = useRef();
-  const [wireframe,  setWireframe]  = useState(false);
-  const [colorMode,  setColorMode]  = useState('elevation');
-  const [showSites,  setShowSites]  = useState(false);
-  const [ambIntensity, setAmb]      = useState(0.4);
-  const [dirIntensity, setDir]      = useState(1.5);
+  const orbitRef = useRef();
 
-  const resetCamera = () => {
-    if (orbitRef.current) {
-      orbitRef.current.reset();
+  const [demData, setDemData]         = useState(null);
+  const [loadingDem, setLoadingDem]   = useState(false);
+  const [wireframe, setWireframe]     = useState(false);
+  const [colorMode, setColorMode]     = useState('elevation');
+  const [showSites, setShowSites]     = useState(true);
+  const [ambIntensity, setAmb]         = useState(0.4);
+  const [dirIntensity, setDir]         = useState(1.5);
+  const [sourceMode, setSourceMode]   = useState(state.srDone ? 'sr' : 'original');
+
+  // Fetch real DEM data from backend
+  useEffect(() => {
+    if (!state.datasetKey) return;
+    setLoadingDem(true);
+    API.get('/dem-data', { params: { source: sourceMode, resolution: 128 } })
+      .then(res => setDemData(res.data))
+      .catch(() => setDemData(null))
+      .finally(() => setLoadingDem(false));
+  }, [state.datasetKey, sourceMode, state.srDone]);
+
+  // Camera preset handlers
+  const setCameraView = (view) => {
+    if (!orbitRef.current) return;
+    const controls = orbitRef.current;
+    controls.target.set(0, 0, 0);
+
+    switch (view) {
+      case 'top':
+        controls.object.position.set(0, 110, 0.1);
+        break;
+      case 'front':
+        controls.object.position.set(0, 20, 100);
+        break;
+      case 'side':
+        controls.object.position.set(100, 20, 0);
+        break;
+      case 'perspective':
+      default:
+        controls.object.position.set(0, 65, 95);
+        break;
     }
+    controls.update();
   };
 
   return (
@@ -125,36 +212,100 @@ export default function Viewer3DPage() {
 
       {/* 3D Viewport */}
       <Box sx={{ flexGrow: 1, bgcolor: '#060a14', position: 'relative' }}>
-        <Canvas shadows>
-          <PerspectiveCamera makeDefault position={[0, 60, 90]} fov={45} />
-          <ambientLight intensity={ambIntensity} />
-          <directionalLight position={[100, 80, 50]} intensity={dirIntensity} castShadow />
-          <directionalLight position={[-80, 40, -60]} intensity={0.4} color="#c0d8ff" />
-          <TerrainMesh colorMode={colorMode} wireframe={wireframe} terrainData={state.terrainData} />
-          <SiteMarkers sites={state.sitesData} show={showSites} />
-          <OrbitControls ref={orbitRef} enablePan enableZoom enableRotate makeDefault />
-          {/* Grid floor */}
-          <gridHelper args={[200, 40, '#1a2332', '#0f1825']} position={[0, -10, 0]} />
-        </Canvas>
+        {loadingDem ? (
+          <Box sx={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 2 }}>
+            <CircularProgress color="primary" />
+            <Typography variant="body2" color="rgba(255,255,255,0.7)">Loading 3D Terrain Grid...</Typography>
+          </Box>
+        ) : (
+          <Canvas shadows>
+            <PerspectiveCamera makeDefault position={[0, 65, 95]} fov={45} />
+            <ambientLight intensity={ambIntensity} />
+            <directionalLight position={[100, 80, 50]} intensity={dirIntensity} castShadow />
+            <directionalLight position={[-80, 40, -60]} intensity={0.4} color="#c0d8ff" />
 
-        {/* Overlay info */}
-        <Box sx={{ position: 'absolute', top: 12, left: 12, bgcolor: 'rgba(0,0,0,0.7)', borderRadius: 1, px: 1.5, py: 0.75 }}>
-          <Typography variant="caption" sx={{ color: '#fff', fontFamily: 'monospace' }}>
-            ChandraVision 3D Terrain Viewer · {colorMode.toUpperCase()} MODE
+            <RealTerrainMesh demData={demData} colorMode={colorMode} wireframe={wireframe} />
+            <SiteMarkers3D sites={state.sitesData} show={showSites} selectedSite={state.selectedSite} demData={demData} />
+
+            <OrbitControls ref={orbitRef} enablePan enableZoom enableRotate makeDefault maxPolarAngle={Math.PI / 2 - 0.02} />
+            <gridHelper args={[200, 40, '#1a2332', '#0f1825']} position={[0, -1, 0]} />
+          </Canvas>
+        )}
+
+        {/* Top-left Info Badge */}
+        <Box sx={{ position: 'absolute', top: 12, left: 12, bgcolor: 'rgba(0,0,0,0.75)', borderRadius: 1.5, px: 2, py: 1, border: '1px solid rgba(255,255,255,0.1)' }}>
+          <Typography variant="caption" sx={{ color: '#FF6F00', fontFamily: 'monospace', fontWeight: 700, display: 'block' }}>
+            CHANDRAVISION 3D REAL TERRAIN VIEWER
+          </Typography>
+          <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.8)', fontSize: '0.72rem' }}>
+            Data Source: {sourceMode === 'sr' ? 'Super-Resolved 1.25m DEM' : 'Original 5m DEM'} | Relief Range: {demData?.elevation_range_m?.toFixed(1) ?? '–'} m
           </Typography>
         </Box>
+
+        {/* Selected site floating notification */}
+        {state.selectedSite && (
+          <Box sx={{ position: 'absolute', bottom: 16, left: 16, bgcolor: 'rgba(0,230,118,0.15)', border: '1px solid #00E676', borderRadius: 1.5, px: 2, py: 1, color: '#fff' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <LocationOn sx={{ color: '#00E676', fontSize: 18 }} />
+              <Typography variant="body2" fontWeight={700}>
+                Focused Landing Site: Site #{state.sitesData ? state.sitesData.indexOf(state.selectedSite) + 1 : 1}
+              </Typography>
+            </Box>
+            <Typography variant="caption" color="rgba(255,255,255,0.8)">
+              Hazard: {state.selectedSite.hazard_score} | Grid: ({state.selectedSite.x}, {state.selectedSite.y})
+            </Typography>
+          </Box>
+        )}
       </Box>
 
       {/* Control Panel */}
-      <Box sx={{ width: 260, bgcolor: 'background.paper', borderLeft: '1px solid', borderColor: 'divider',
+      <Box sx={{ width: 270, bgcolor: 'background.paper', borderLeft: '1px solid', borderColor: 'divider',
                   p: 2, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
 
-        <Typography variant="subtitle2">View Controls</Typography>
+        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>3D Terrain Controls</Typography>
         <Divider />
 
-        {/* Color mode */}
+        {/* Data Source Switch */}
         <Box>
-          <Typography variant="caption" color="text.secondary" gutterBottom display="block">COLOR MODE</Typography>
+          <Typography variant="caption" color="text.secondary" gutterBottom display="block" fontWeight={700}>DEM SOURCE</Typography>
+          <Grid container spacing={1}>
+            <Grid item xs={6}>
+              <Button fullWidth size="small" variant={sourceMode === 'original' ? 'contained' : 'outlined'}
+                onClick={() => setSourceMode('original')}>Original 5m</Button>
+            </Grid>
+            <Grid item xs={6}>
+              <Button fullWidth size="small" variant={sourceMode === 'sr' ? 'contained' : 'outlined'}
+                disabled={!state.srDone} onClick={() => setSourceMode('sr')}>SR 1.25m</Button>
+            </Grid>
+          </Grid>
+        </Box>
+
+        <Divider />
+
+        {/* Camera Presets */}
+        <Box>
+          <Typography variant="caption" color="text.secondary" gutterBottom display="block" fontWeight={700}>CAMERA PRESETS</Typography>
+          <Grid container spacing={0.8}>
+            <Grid item xs={6}>
+              <Button fullWidth size="small" variant="outlined" onClick={() => setCameraView('perspective')}>Perspective</Button>
+            </Grid>
+            <Grid item xs={6}>
+              <Button fullWidth size="small" variant="outlined" onClick={() => setCameraView('top')}>Top Down</Button>
+            </Grid>
+            <Grid item xs={6}>
+              <Button fullWidth size="small" variant="outlined" onClick={() => setCameraView('front')}>Front View</Button>
+            </Grid>
+            <Grid item xs={6}>
+              <Button fullWidth size="small" variant="outlined" onClick={() => setCameraView('side')}>Side View</Button>
+            </Grid>
+          </Grid>
+        </Box>
+
+        <Divider />
+
+        {/* Color Mode */}
+        <Box>
+          <Typography variant="caption" color="text.secondary" gutterBottom display="block" fontWeight={700}>COLOR SHADING</Typography>
           {['elevation', 'hazard', 'grayscale'].map(m => (
             <Button key={m} fullWidth size="small" variant={colorMode === m ? 'contained' : 'outlined'}
               sx={{ mb: 0.5, textTransform: 'capitalize' }} onClick={() => setColorMode(m)}>
@@ -167,9 +318,9 @@ export default function Viewer3DPage() {
 
         {/* Toggles */}
         <Box>
-          <Typography variant="caption" color="text.secondary" gutterBottom display="block">LAYERS</Typography>
+          <Typography variant="caption" color="text.secondary" gutterBottom display="block" fontWeight={700}>VISIBILITY LAYERS</Typography>
           <FormControlLabel
-            label={<Typography variant="body2">Wireframe</Typography>}
+            label={<Typography variant="body2">Wireframe Mesh</Typography>}
             control={<Switch checked={wireframe} size="small" onChange={e => setWireframe(e.target.checked)} />}
           />
           <FormControlLabel
@@ -180,46 +331,21 @@ export default function Viewer3DPage() {
 
         <Divider />
 
-        {/* Lighting */}
+        {/* Lighting Sliders */}
         <Box>
-          <Typography variant="caption" color="text.secondary" gutterBottom display="block">LIGHTING</Typography>
-          <Typography variant="caption" display="block" sx={{ mb: 0.5 }}>Ambient</Typography>
+          <Typography variant="caption" color="text.secondary" gutterBottom display="block" fontWeight={700}>SUN LIGHTING</Typography>
+          <Typography variant="caption" display="block">Ambient Light</Typography>
           <Slider size="small" value={ambIntensity} min={0} max={1.5} step={0.05} onChange={(_, v) => setAmb(v)} />
-          <Typography variant="caption" display="block" sx={{ mb: 0.5 }}>Directional</Typography>
+          <Typography variant="caption" display="block">Sun Intensity</Typography>
           <Slider size="small" value={dirIntensity} min={0} max={3} step={0.1} onChange={(_, v) => setDir(v)} />
         </Box>
 
-        <Divider />
-
-        {/* Camera presets */}
-        <Box>
-          <Typography variant="caption" color="text.secondary" gutterBottom display="block">CAMERA</Typography>
-          <Button fullWidth size="small" variant="outlined" sx={{ mb: 0.5 }} onClick={resetCamera}>Reset Camera</Button>
-        </Box>
-
-        <Divider />
-
-        {/* Legend */}
-        {colorMode === 'hazard' && (
-          <Box>
-            <Typography variant="caption" color="text.secondary" gutterBottom display="block">HAZARD LEGEND</Typography>
-            {[['#2E7D32','Safe'], ['#F57F17','Moderate'], ['#E65100','Danger'], ['#C62828','Very Dangerous']].map(([col, lab]) => (
-              <Box key={lab} sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
-                <Box sx={{ width: 12, height: 12, borderRadius: '50%', bgcolor: col }} />
-                <Typography variant="caption">{lab}</Typography>
-              </Box>
-            ))}
-          </Box>
-        )}
-
-        <Box sx={{ mt: 'auto' }}>
+        <Box sx={{ mt: 'auto', pt: 1, borderTop: '1px solid', borderColor: 'divider' }}>
           <Typography variant="caption" color="text.secondary">
-            Navigation<br />
-            Left drag: Rotate<br />
-            Right drag: Pan<br />
-            Scroll: Zoom
+            Left drag: Orbit | Right drag: Pan | Scroll: Zoom
           </Typography>
         </Box>
+
       </Box>
     </Box>
   );

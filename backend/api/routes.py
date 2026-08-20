@@ -5,6 +5,7 @@ All REST endpoints for the lunar hazard mapping pipeline.
 import os
 import json
 import time
+import numpy as np
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response, FileResponse, JSONResponse
 from pydantic import BaseModel
@@ -62,6 +63,7 @@ async def load_dataset(body: LoadDatasetRequest):
     _session = {
         "dataset_key": body.dataset,
         "dataset":     meta,
+        "orig_dem_path": get_dem_path(body.dataset),
     }
     return meta
 
@@ -249,9 +251,11 @@ async def elevation_profile(
 async def explain(x: float = Query(...), y: float = Query(...)):
     """
     Given fractional image coordinates (0–1), return
-    per-pixel values for all terrain and hazard layers.
+    per-pixel values for all terrain and hazard layers,
+    including raw elevation in metres.
     """
     sr_fname = _session.get("sr_filename")
+    sr_path  = _session.get("sr_path")
     if not sr_fname:
         raise HTTPException(status_code=400, detail="Run the full pipeline first.")
 
@@ -261,15 +265,84 @@ async def explain(x: float = Query(...), y: float = Query(...)):
     }
     vals = get_pixel_values(paths, x, y)
 
+    # Extract raw elevation at click point
+    elevation_m = None
+    if sr_path and os.path.exists(sr_path):
+        import rasterio
+        with rasterio.open(sr_path) as src:
+            dem = src.read(1).astype(np.float32)
+        H, W = dem.shape
+        px   = max(0, min(int(x * W), W - 1))
+        py   = max(0, min(int(y * H), H - 1))
+        elevation_m = round(float(dem[py, px]), 2)
+
+    # Derive crater radius from crater layer signal
+    crater_val = vals.get("crater") or 0.0
+    crater_radius_m = round(crater_val * 150.0, 1)  # scaled estimate
+
     return {
+        "elevation_m":      elevation_m,
         "slope_deg":        round(vals.get("slope") or 0.0, 2),
-        "crater_presence":  round(vals.get("crater") or 0.0, 3),
+        "crater_presence":  round(crater_val, 3),
+        "crater_radius_m":  crater_radius_m,
         "boulder_density":  round(vals.get("boulder") or 0.0, 3),
         "shadow_factor":    round(vals.get("shadow") or 0.0, 3),
         "hazard_score":     round(vals.get("hazard") or 0.0, 4),
         "confidence":       round((vals.get("confidence") or 0.0) * 100, 1),
         "x_frac":           round(x, 4),
         "y_frac":           round(y, 4),
+    }
+
+
+# ─────────────────────────────────────────────
+# 13. DEM data for 3D viewer
+# ─────────────────────────────────────────────
+@router.get("/dem-data")
+async def dem_data(
+    source: str = Query(default="original"),
+    resolution: int = Query(default=128),
+):
+    """
+    Return a downsampled DEM elevation grid as a flat JSON array.
+    Used by the 3D terrain viewer to build real geometry.
+    source: 'original' | 'sr'
+    """
+    import rasterio
+    from PIL import Image
+
+    if source == "sr":
+        path = _session.get("sr_path")
+    else:
+        path = _session.get("orig_dem_path")
+        if not path and _session.get("dataset_key"):
+            path = get_dem_path(_session["dataset_key"])
+
+    if not path or not os.path.exists(path):
+        raise HTTPException(status_code=404,
+            detail="DEM not available. Load a dataset first.")
+
+    with rasterio.open(path) as src:
+        dem = src.read(1).astype(np.float32)
+
+    dem = np.nan_to_num(dem, nan=float(np.nanmin(dem)))
+    dem_min = float(dem.min())
+    dem_max = float(dem.max())
+
+    # Downsample to requested resolution
+    pil_img = Image.fromarray(dem)
+    pil_ds  = pil_img.resize((resolution, resolution), Image.BILINEAR)
+    dem_ds  = np.array(pil_ds, dtype=np.float32)
+
+    # Normalize to [0, 1]
+    dem_norm = (dem_ds - dem_min) / (dem_max - dem_min + 1e-8)
+
+    return {
+        "width":           resolution,
+        "height":          resolution,
+        "data":            dem_norm.flatten().tolist(),
+        "elevation_min_m": dem_min,
+        "elevation_max_m": dem_max,
+        "elevation_range_m": dem_max - dem_min,
     }
 
 

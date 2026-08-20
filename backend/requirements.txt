@@ -10,3 +10,4 @@ networkx
 Pillow
 reportlab
 python-multipart
+matplotlib

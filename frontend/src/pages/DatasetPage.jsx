@@ -7,7 +7,7 @@ import {
   Chip, CircularProgress, Alert, Divider,
 } from '@mui/material';
 import { Dataset, CheckCircle, Warning, Landscape } from '@mui/icons-material';
-import { getDatasets, loadDataset, previewUrl } from '../api/client';
+import { getDatasets, loadDataset, runPreprocess, previewUrl } from '../api/client';
 import { usePipeline } from '../context/PipelineContext';
 
 const HAZARD_COLORS = {
@@ -43,6 +43,11 @@ export default function DatasetPage({ onNext }) {
     try {
       const res = await loadDataset(key);
       dispatch({ type: 'SET_DATASET', key, meta: res.data });
+
+      // Run automatic preprocessing step
+      const prepRes = await runPreprocess();
+      dispatch({ type: 'SET_PREPROCESS', data: prepRes.data });
+
       setImgKey(k => k + 1);
     } catch (e) {
       setError(e?.response?.data?.detail || 'Failed to load dataset.');

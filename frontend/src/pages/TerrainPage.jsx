@@ -146,24 +146,59 @@ export default function TerrainPage({ onNext }) {
             <CardContent>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
                 <TouchApp fontSize="small" color="primary" />
-                <Typography variant="subtitle2">Explainable AI</Typography>
+                <Typography variant="subtitle2">Explainable AI — Pixel Inspector</Typography>
               </Box>
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
-                Click any point on the terrain map to inspect its computed properties.
+                Click any point on the terrain map to inspect all computed properties.
               </Typography>
               {explain ? (
                 <Box>
                   {[
-                    ['Slope',             `${explain.slope_deg}°`,              explain.slope_deg > 15 ? 'error' : 'default'],
-                    ['Crater Presence',   explain.crater_presence > 0 ? 'Yes' : 'No', explain.crater_presence > 0 ? 'error' : 'success'],
-                    ['Boulder Density',   explain.boulder_density > 0 ? 'Yes' : 'No', explain.boulder_density > 0 ? 'warning' : 'success'],
-                    ['Shadow Factor',     explain.shadow_factor > 0 ? 'Shadowed' : 'Sunlit', explain.shadow_factor > 0 ? 'info' : 'success'],
-                    ['Hazard Score',      explain.hazard_score?.toFixed(3),    explain.hazard_score > 0.6 ? 'error' : explain.hazard_score > 0.3 ? 'warning' : 'success'],
-                    ['Confidence',        `${explain.confidence}%`,             explain.confidence > 70 ? 'success' : 'warning'],
-                  ].map(([k, v, c]) => (
-                    <Box key={k} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 0.5, borderBottom: '1px solid', borderColor: 'divider' }}>
-                      <Typography variant="body2" color="text.secondary">{k}</Typography>
-                      <Chip size="small" label={v} color={c} />
+                    {
+                      label: 'Elevation',
+                      val: explain.elevation_m != null ? `${explain.elevation_m} m` : '–',
+                      color: 'default',
+                    },
+                    {
+                      label: 'Slope',
+                      val: `${explain.slope_deg}°`,
+                      color: explain.slope_deg > 20 ? 'error' : explain.slope_deg > 10 ? 'warning' : 'success',
+                    },
+                    {
+                      label: 'Crater Presence',
+                      val: explain.crater_presence > 0 ? 'Yes' : 'No',
+                      color: explain.crater_presence > 0 ? 'error' : 'success',
+                    },
+                    {
+                      label: 'Crater Radius',
+                      val: explain.crater_radius_m > 0 ? `~${explain.crater_radius_m} m` : '–',
+                      color: explain.crater_radius_m > 50 ? 'error' : explain.crater_radius_m > 20 ? 'warning' : 'default',
+                    },
+                    {
+                      label: 'Boulder Density',
+                      val: explain.boulder_density > 0 ? 'Present' : 'Clear',
+                      color: explain.boulder_density > 0 ? 'warning' : 'success',
+                    },
+                    {
+                      label: 'Shadow Coverage',
+                      val: explain.shadow_factor > 0 ? `${(explain.shadow_factor * 100).toFixed(0)}%` : '0%',
+                      color: explain.shadow_factor > 0.5 ? 'error' : explain.shadow_factor > 0 ? 'warning' : 'success',
+                    },
+                    {
+                      label: 'Hazard Score',
+                      val: explain.hazard_score?.toFixed(4),
+                      color: explain.hazard_score > 0.6 ? 'error' : explain.hazard_score > 0.3 ? 'warning' : 'success',
+                    },
+                    {
+                      label: 'Confidence',
+                      val: `${explain.confidence}%`,
+                      color: explain.confidence > 70 ? 'success' : 'warning',
+                    },
+                  ].map(({ label, val, color }) => (
+                    <Box key={label} sx={{ display: 'flex', justifyContent: 'space-between',
+                      alignItems: 'center', py: 0.5, borderBottom: '1px solid', borderColor: 'divider' }}>
+                      <Typography variant="body2" color="text.secondary">{label}</Typography>
+                      <Chip size="small" label={val} color={color} />
                     </Box>
                   ))}
                 </Box>
@@ -176,6 +211,7 @@ export default function TerrainPage({ onNext }) {
               )}
             </CardContent>
           </Card>
+
         </Grid>
       </Grid>
     </Box>

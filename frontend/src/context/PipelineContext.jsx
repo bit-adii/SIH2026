@@ -22,6 +22,7 @@ const initial = {
   terrainData:     null,
   hazardData:      null,
   sitesData:       null,
+  selectedSite:    null,
   dashboardData:   null,
 };
 
@@ -38,7 +39,9 @@ function reducer(state, action) {
     case 'SET_HAZARD':
       return { ...state, hazardDone: true, hazardData: action.data };
     case 'SET_LANDING':
-      return { ...state, landingDone: true, sitesData: action.data };
+      return { ...state, landingDone: true, sitesData: action.data, selectedSite: action.data?.[0] || null };
+    case 'SET_SELECTED_SITE':
+      return { ...state, selectedSite: action.site };
     case 'SET_DASHBOARD':
       return { ...state, dashboardData: action.data };
     case 'RESET':
